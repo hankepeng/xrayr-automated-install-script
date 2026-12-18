@@ -5,7 +5,7 @@ green='\033[0;32m'
 yellow='\033[0;33m'
 plain='\033[0m'
 
-version="v1.1.3"
+version="v1.1.4"
 
 # 维护脚本自更新来源（本仓库，避免被上游脚本覆盖）
 SHELL_URL="https://raw.githubusercontent.com/hankepeng/xrayr-automated-install-script/master/xrayr-manager.sh"
@@ -295,13 +295,38 @@ update_shell() {
     fi
 
     # 校验下载内容，避免把错误页 / 空文件写进 /usr/bin/XrayR
-    if [[ ${rc} != 0 || ! -s "${tmp}" ]] || ! grep -q 'show_menu' "${tmp}" || ! grep -q '^#!/bin/bash' "${tmp}"; then
+    if [[ ${rc} != 0 || ! -s "${tmp}" ]] || ! grep -q 'show_menu' "${tmp}" || ! grep -q '^#!/bin/bash' "${tmp}" || ! grep -q '^version="' "${tmp}"; then
         rm -f "${tmp}"
         echo ""
         echo -e "${red}下载脚本失败或内容校验不通过，请检查本机能否连接 Github${plain}"
         echo -e "${yellow}下载地址: ${SHELL_URL}${plain}"
         before_show_menu
         return 1
+    fi
+
+    local cur_ver remote_ver
+    cur_ver="${version:-未知}"
+    remote_ver=$(grep -m1 -E '^version="' "${tmp}" 2>/dev/null | cut -d'"' -f2)
+    remote_ver="${remote_ver:-未知}"
+
+    echo ""
+    echo -e "  当前脚本版本: ${green}${cur_ver}${plain}"
+    echo -e "  最新脚本版本: ${green}${remote_ver}${plain}"
+    echo ""
+
+    if [[ "${remote_ver}" == "${cur_ver}" ]]; then
+        echo -e "${green}当前已是最新版本，无需升级${plain}"
+        rm -f "${tmp}"
+        before_show_menu
+        return 0
+    fi
+
+    confirm "确认升级维护脚本 ${cur_ver} -> ${remote_ver} ?" "n"
+    if [[ $? != 0 ]]; then
+        rm -f "${tmp}"
+        echo -e "${yellow}已取消升级${plain}"
+        before_show_menu
+        return 0
     fi
 
     if [[ -f "${cur}" ]]; then
@@ -656,7 +681,7 @@ show_menu() {
     echo -e "  ${green}╭────────────────────────────────────────────╮${plain}"
     printf "  ${green}│${plain}  XrayR 管理脚本 · ${green}%s${plain}%*s${green}│${plain}\n" "${ver}" "${pad}" ""
     echo -e "  ${green}│${plain}  不适用于 Docker 容器                      ${green}│${plain}"
-    echo -e "  ${green}│${plain}  hankepeng/xrayr-automated-install-script  ${green}│${plain}"
+    echo -e "  ${green}│${plain}  https://github.com/hankepeng/XrayR        ${green}│${plain}"
     echo -e "  ${green}╰────────────────────────────────────────────╯${plain}"
     echo -e "
   ${green}0.${plain} 修改配置
