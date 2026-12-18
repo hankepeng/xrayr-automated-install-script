@@ -112,6 +112,7 @@ Environment="XRAY_BUF_SPLICE=disable"
 - 保留原来的 XrayR 管理脚本行为，让 `xrayr` 命令进入管理菜单
 - 保留 systemd 服务方式，服务入口为 `/usr/local/XrayR/XrayR --config /etc/XrayR/config.yml`
 - 管理菜单新增 `14. 限速补丁`：修复 Vision/REALITY 下 SpeedLimit 失效与流量漏计，可一键开启/卸载
+- 修复菜单 `13. 升级维护脚本`：改为从本仓库拉取 `xrayr-manager.sh`（带内容校验、旧脚本备份与失败恢复），避免被上游脚本覆盖
 
 ## 文件说明
 
