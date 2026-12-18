@@ -5,7 +5,7 @@ green='\033[0;32m'
 yellow='\033[0;33m'
 plain='\033[0m'
 
-version="v1.1.2"
+version="v1.1.3"
 
 # 维护脚本自更新来源（本仓库，避免被上游脚本覆盖）
 SHELL_URL="https://raw.githubusercontent.com/hankepeng/xrayr-automated-install-script/master/xrayr-manager.sh"
@@ -647,11 +647,18 @@ show_usage() {
 }
 
 show_menu() {
-    local xrayr_ver
+    local xrayr_ver ver ver_w pad
     xrayr_ver=$(get_xrayr_version)
+    ver="${xrayr_ver:-未安装}"
+    if [[ "${ver}" == "未安装" ]]; then ver_w=6; else ver_w=${#ver}; fi
+    pad=$((44 - 19 - ver_w))
+    echo ""
+    echo -e "  ${green}╭────────────────────────────────────────────╮${plain}"
+    printf "  ${green}│${plain}  XrayR 管理脚本 · ${green}%s${plain}%*s${green}│${plain}\n" "${ver}" "${pad}" ""
+    echo -e "  ${green}│${plain}  不适用于 Docker 容器                      ${green}│${plain}"
+    echo -e "  ${green}│${plain}  hankepeng/xrayr-automated-install-script  ${green}│${plain}"
+    echo -e "  ${green}╰────────────────────────────────────────────╯${plain}"
     echo -e "
-  ${green}XrayR 后端管理脚本${plain}${red}（不适用于 docker）${plain}  当前版本: ${green}${xrayr_ver:-未安装}${plain}
---- https://github.com/hankepeng/xrayr-automated-install-script ---
   ${green}0.${plain} 修改配置
 ————————————————
   ${green}1.${plain} 安装 XrayR
