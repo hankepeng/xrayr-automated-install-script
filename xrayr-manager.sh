@@ -5,7 +5,10 @@ green='\033[0;32m'
 yellow='\033[0;33m'
 plain='\033[0m'
 
-version="v1.1.0"
+version="v1.1.1"
+
+# 维护脚本自更新来源（本仓库，避免被上游脚本覆盖）
+SHELL_URL="https://raw.githubusercontent.com/hankepeng/xrayr-automated-install-script/master/xrayr-manager.sh"
 
 # 限速补丁（XRAY_BUF_SPLICE=disable）
 SPLICE_DROPIN_DIR="/etc/systemd/system/XrayR.service.d"
@@ -279,15 +282,51 @@ install_bbr() {
 }
 
 update_shell() {
-    wget -O /usr/bin/XrayR -N --no-check-certificate https://raw.githubusercontent.com/XrayR-project/XrayR-release/master/XrayR.sh
-    if [[ $? != 0 ]]; then
-        echo ""
-        echo -e "${red}下载脚本失败，请检查本机能否连接 Github${plain}"
-        before_show_menu
+    local tmp="/tmp/xrayr-manager.sh.new"
+    local cur="/usr/bin/XrayR"
+    local backup=""
+    local rc=0
+
+    rm -f "${tmp}"
+    if command -v curl >/dev/null 2>&1; then
+        curl -fsSL --connect-timeout 15 --max-time 60 -o "${tmp}" "${SHELL_URL}" || rc=$?
     else
-        chmod +x /usr/bin/XrayR
-        echo -e "${green}升级脚本成功，请重新运行脚本${plain}" && exit 0
+        wget -O "${tmp}" --no-check-certificate -T 30 "${SHELL_URL}" || rc=$?
     fi
+
+    # 校验下载内容，避免把错误页 / 空文件写进 /usr/bin/XrayR
+    if [[ ${rc} != 0 || ! -s "${tmp}" ]] || ! grep -q 'show_menu' "${tmp}" || ! grep -q '^#!/bin/bash' "${tmp}"; then
+        rm -f "${tmp}"
+        echo ""
+        echo -e "${red}下载脚本失败或内容校验不通过，请检查本机能否连接 Github${plain}"
+        echo -e "${yellow}下载地址: ${SHELL_URL}${plain}"
+        before_show_menu
+        return 1
+    fi
+
+    if [[ -f "${cur}" ]]; then
+        backup="/root/xrayr-manager-backup-$(date +%Y%m%d%H%M%S).sh"
+        cp -a "${cur}" "${backup}"
+    fi
+
+    chmod +x "${tmp}"
+    if ! mv -f "${tmp}" "${cur}"; then
+        rm -f "${tmp}"
+        echo ""
+        echo -e "${red}写入 ${cur} 失败${plain}"
+        if [[ -n "${backup}" && -f "${backup}" ]]; then
+            cp -a "${backup}" "${cur}"
+            echo -e "${yellow}已恢复原脚本: ${cur}${plain}"
+        fi
+        before_show_menu
+        return 1
+    fi
+
+    echo -e "${green}升级脚本成功${plain}（来源: 本仓库 xrayr-manager.sh）"
+    if [[ -n "${backup}" ]]; then
+        echo -e "${yellow}旧脚本已备份到: ${backup}${plain}"
+    fi
+    echo -e "${green}请重新运行脚本${plain}" && exit 0
 }
 
 # 0: running, 1: not running, 2: not installed
