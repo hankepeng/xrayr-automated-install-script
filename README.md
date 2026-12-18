@@ -65,7 +65,7 @@ journalctl -u XrayR.service -e --no-pager -f
 xrayr
 ```
 
-## 限速补丁（菜单 14）
+## 限速补丁（菜单 13）
 
 XrayR 0.9.4（xray-core 1.8.20）在 **VLESS + `xtls-rprx-vision` + REALITY** 节点上，
 HTTPS 流量会走内核 splice 直通（DirectCopy），绕过 XrayR 的限速器与流量统计：
@@ -73,7 +73,7 @@ HTTPS 流量会走内核 splice 直通（DirectCopy），绕过 XrayR 的限速�
 - `SpeedLimit` / `AutoSpeedLimit` 限速不生效（测速可远超设置值）
 - 下载流量漏计（面板 / 订阅账号流量统计偏少）
 
-管理菜单新增 **`14. 限速补丁`**，通过 systemd drop-in 设置环境变量
+管理菜单新增 **`13. 限速补丁`**，通过 systemd drop-in 设置环境变量
 `XRAY_BUF_SPLICE=disable`，关闭 freedom 出站的 splice 直通，让数据重新经过限速器与流量统计链路：
 
 - 按账号限速恢复生效（上下行共用一个令牌桶）
@@ -84,7 +84,7 @@ HTTPS 流量会走内核 splice 直通（DirectCopy），绕过 XrayR 的限速�
 - 开启 / 卸载需重启 XrayR，在线用户会断线 1~2 秒
 - 短时测速（约 10 秒）因令牌桶首秒突发可能略高于 `SpeedLimit` 设置值，属正常现象
 
-使用方式（进入菜单 `xrayr` 后选 `14`，或直接命令行）：
+使用方式（进入菜单 `xrayr` 后选 `13`，或直接命令行）：
 
 ```bash
 xrayr speedlimit          # 限速补丁菜单（说明 + 状态 + 开启/卸载）
@@ -111,8 +111,9 @@ Environment="XRAY_BUF_SPLICE=disable"
 - 为不同架构配置独立 SHA256 校验
 - 保留原来的 XrayR 管理脚本行为，让 `xrayr` 命令进入管理菜单
 - 保留 systemd 服务方式，服务入口为 `/usr/local/XrayR/XrayR --config /etc/XrayR/config.yml`
-- 管理菜单新增 `14. 限速补丁`：修复 Vision/REALITY 下 SpeedLimit 失效与流量漏计，可一键开启/卸载
-- 修复菜单 `13. 升级维护脚本`：改为从本仓库拉取 `xrayr-manager.sh`（带内容校验、旧脚本备份与失败恢复），避免被上游脚本覆盖
+- 管理菜单新增 `13. 限速补丁`：修复 Vision/REALITY 下 SpeedLimit 失效与流量漏计，可一键开启/卸载
+- 修复菜单 `12. 升级维护脚本`：改为从本仓库拉取 `xrayr-manager.sh`（带内容校验、旧脚本备份与失败恢复），避免被上游脚本覆盖
+- 菜单精简：标题栏显示当前 XrayR 版本与项目地址，移除单独的「查看 XrayR 版本」菜单项（命令行 `xrayr version` 仍保留）
 
 ## 文件说明
 
