@@ -5,7 +5,7 @@ green='\033[0;32m'
 yellow='\033[0;33m'
 plain='\033[0m'
 
-version="v1.1.1"
+version="v1.1.2"
 
 # 维护脚本自更新来源（本仓库，避免被上游脚本覆盖）
 SHELL_URL="https://raw.githubusercontent.com/hankepeng/xrayr-automated-install-script/master/xrayr-manager.sh"
@@ -404,6 +404,12 @@ show_enable_status() {
     fi
 }
 
+get_xrayr_version() {
+    if [[ -x /usr/local/XrayR/XrayR ]]; then
+        /usr/local/XrayR/XrayR version 2>/dev/null | head -1 | awk '{print $2}'
+    fi
+}
+
 show_XrayR_version() {
     echo -n "XrayR 版本："
     /usr/local/XrayR/XrayR version
@@ -446,7 +452,7 @@ show_splice_intro() {
     echo "  - 下载流量漏计（面板 / 订阅账号流量统计偏少）"
     echo ""
     echo -e "${yellow}【补丁作用】${plain}"
-    echo "  通过 systemd drop-in 设置环境变量 ${green}${SPLICE_ENV_NAME}=${SPLICE_ENV_VAL}${plain}，"
+    echo -e "  通过 systemd drop-in 设置环境变量 ${green}${SPLICE_ENV_NAME}=${SPLICE_ENV_VAL}${plain}，"
     echo "  关闭 freedom 出站的 splice 直通，让数据重新经过限速器与流量统计链路："
     echo "  - 按账号限速恢复生效（上下行共用一个令牌桶）"
     echo "  - 流量统计恢复完整（下载不再漏计）"
@@ -641,9 +647,11 @@ show_usage() {
 }
 
 show_menu() {
+    local xrayr_ver
+    xrayr_ver=$(get_xrayr_version)
     echo -e "
-  ${green}XrayR 后端管理脚本，${plain}${red}不适用于docker${plain}
---- https://github.com/XrayR-project/XrayR ---
+  ${green}XrayR 后端管理脚本${plain}${red}（不适用于 docker）${plain}  当前版本: ${green}${xrayr_ver:-未安装}${plain}
+--- https://github.com/hankepeng/xrayr-automated-install-script ---
   ${green}0.${plain} 修改配置
 ————————————————
   ${green}1.${plain} 安装 XrayR
@@ -660,13 +668,12 @@ show_menu() {
  ${green}10.${plain} 取消 XrayR 开机自启
 ————————————————
  ${green}11.${plain} 一键安装 bbr (最新内核)
- ${green}12.${plain} 查看 XrayR 版本 
- ${green}13.${plain} 升级维护脚本
- ${green}14.${plain} 限速补丁（修复 Vision/REALITY 限速失效）
+ ${green}12.${plain} 升级维护脚本
+ ${green}13.${plain} 限速补丁
  "
  #后续更新可加入上方字符串中
     show_status
-    echo && read -p "请输入选择 [0-14]: " num
+    echo && read -p "请输入选择 [0-13]: " num
 
     case "${num}" in
         0) config
@@ -693,13 +700,11 @@ show_menu() {
         ;;
         11) install_bbr
         ;;
-        12) check_install && show_XrayR_version
+        12) update_shell
         ;;
-        13) update_shell
+        13) check_install && speedlimit_menu
         ;;
-        14) check_install && speedlimit_menu
-        ;;
-        *) echo -e "${red}请输入正确的数字 [0-14]${plain}"
+        *) echo -e "${red}请输入正确的数字 [0-13]${plain}"
         ;;
     esac
 }
