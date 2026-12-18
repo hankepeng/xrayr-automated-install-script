@@ -5,7 +5,13 @@ green='\033[0;32m'
 yellow='\033[0;33m'
 plain='\033[0m'
 
-version="v1.0.0"
+version="v1.1.0"
+
+# 限速补丁（XRAY_BUF_SPLICE=disable）
+SPLICE_DROPIN_DIR="/etc/systemd/system/XrayR.service.d"
+SPLICE_DROPIN="${SPLICE_DROPIN_DIR}/splice.conf"
+SPLICE_ENV_NAME="XRAY_BUF_SPLICE"
+SPLICE_ENV_VAL="disable"
 
 # check root
 [[ $EUID -ne 0 ]] && echo -e "${red}错误: ${plain} 必须使用root用户运行此脚本！\n" && exit 1
@@ -152,6 +158,9 @@ uninstall() {
     systemctl stop XrayR
     systemctl disable XrayR
     rm /etc/systemd/system/XrayR.service -f
+    # 清理限速补丁 drop-in（若存在）
+    rm -f "${SPLICE_DROPIN}" 2>/dev/null
+    rmdir "${SPLICE_DROPIN_DIR}" 2>/dev/null || true
     systemctl daemon-reload
     systemctl reset-failed
     rm /etc/XrayR/ -rf
@@ -365,6 +374,210 @@ show_XrayR_version() {
     fi
 }
 
+splice_binary_supported() {
+    [[ -f /usr/local/XrayR/XrayR ]] && grep -a -q -m1 'xray\.buf\.splice' /usr/local/XrayR/XrayR
+}
+
+splice_patch_enabled() {
+    [[ -f "${SPLICE_DROPIN}" ]] && grep -q "${SPLICE_ENV_NAME}=${SPLICE_ENV_VAL}" "${SPLICE_DROPIN}" 2>/dev/null
+}
+
+splice_runtime_active() {
+    local pid
+    pid=$(systemctl show XrayR -p MainPID --value 2>/dev/null)
+    [[ -n "${pid}" && "${pid}" != "0" ]] || return 1
+    [[ -r "/proc/${pid}/environ" ]] || return 1
+    tr '\0' '\n' < "/proc/${pid}/environ" 2>/dev/null | grep -qx "${SPLICE_ENV_NAME}=${SPLICE_ENV_VAL}"
+}
+
+get_speedlimit_config() {
+    local vals
+    vals=$(grep -hE '^[[:space:]]*SpeedLimit:' /etc/XrayR/config.yml 2>/dev/null \
+        | awk '{print $2}' | tr -d '"' | sort -un | tr '\n' ' ')
+    vals="${vals% }"
+    echo "${vals:-未配置}"
+}
+
+show_splice_intro() {
+    echo -e "${green}================ 限速补丁说明 ================${plain}"
+    echo -e "${yellow}【问题】${plain}"
+    echo "  XrayR 0.9.4（xray-core 1.8.20）在 VLESS + xtls-rprx-vision + REALITY 节点上，"
+    echo "  HTTPS 流量会走内核 splice 直通（DirectCopy），绕过 XrayR 的限速器与流量统计："
+    echo "  - SpeedLimit / AutoSpeedLimit 限速不生效（测速可远超设置值）"
+    echo "  - 下载流量漏计（面板 / 订阅账号流量统计偏少）"
+    echo ""
+    echo -e "${yellow}【补丁作用】${plain}"
+    echo "  通过 systemd drop-in 设置环境变量 ${green}${SPLICE_ENV_NAME}=${SPLICE_ENV_VAL}${plain}，"
+    echo "  关闭 freedom 出站的 splice 直通，让数据重新经过限速器与流量统计链路："
+    echo "  - 按账号限速恢复生效（上下行共用一个令牌桶）"
+    echo "  - 流量统计恢复完整（下载不再漏计）"
+    echo "  - 不改协议 / 端口 / UUID / flow，Vision / REALITY 伪装保留"
+    echo "  - 三端客户端（v2rayNG / Clash / v2rayN 等）无需升级、无需重新订阅"
+    echo ""
+    echo -e "${yellow}【代价与注意】${plain}"
+    echo "  - 下载从内核零拷贝改为用户态拷贝，CPU 略增（限速场景下可忽略）"
+    echo "  - 开启 / 卸载需要重启 XrayR，在线用户会断线 1~2 秒"
+    echo "  - 短时测速（约 10 秒）因令牌桶首秒突发可能略高于 SpeedLimit 设置值，属正常现象"
+    echo "  - 卸载补丁：删除 drop-in 并重启 XrayR 即可完全恢复"
+    echo -e "${green}===============================================${plain}"
+}
+
+show_splice_status() {
+    echo -e "${green}【当前状态】${plain}"
+    if splice_patch_enabled; then
+        echo -e "  补丁文件: ${green}已写入${plain} (${SPLICE_DROPIN})"
+    else
+        echo -e "  补丁文件: ${yellow}未写入${plain}"
+    fi
+    if splice_runtime_active; then
+        echo -e "  运行进程: ${green}已生效${plain} (${SPLICE_ENV_NAME}=${SPLICE_ENV_VAL})"
+    elif splice_patch_enabled; then
+        echo -e "  运行进程: ${yellow}未生效（需重启 XrayR）${plain}"
+    else
+        echo -e "  运行进程: ${yellow}未启用${plain}"
+    fi
+    check_status
+    case $? in
+        0)
+            echo -e "  XrayR 服务: ${green}运行中${plain}"
+            ;;
+        1)
+            echo -e "  XrayR 服务: ${yellow}未运行${plain}"
+            ;;
+        2)
+            echo -e "  XrayR 服务: ${red}未安装${plain}"
+            ;;
+    esac
+    if splice_binary_supported; then
+        echo -e "  二进制支持: ${green}支持 xray.buf.splice${plain}"
+    else
+        echo -e "  二进制支持: ${red}未检测到 xray.buf.splice（补丁可能不适用）${plain}"
+    fi
+    echo -e "  配置 SpeedLimit: $(get_speedlimit_config) Mbps"
+}
+
+enable_splice_patch() {
+    check_install 0 || return 1
+
+    if ! splice_binary_supported; then
+        echo -e "${red}当前 /usr/local/XrayR/XrayR 不支持 xray.buf.splice 开关，无法使用此补丁${plain}"
+        echo -e "${yellow}请确认使用的是 XrayR 0.9.4（xray-core 1.8.20）运行包${plain}"
+        return 1
+    fi
+
+    if splice_patch_enabled && splice_runtime_active; then
+        echo -e "${green}限速补丁已处于启用状态，无需重复操作${plain}"
+        return 0
+    fi
+
+    local backup=""
+    if [[ -f "${SPLICE_DROPIN}" ]]; then
+        backup="/root/xrayr-splice-backup-$(date +%Y%m%d%H%M%S)"
+        mkdir -p "${backup}" && cp -a "${SPLICE_DROPIN}" "${backup}/splice.conf"
+        echo -e "${yellow}已备份原 drop-in 到 ${backup}/${plain}"
+    fi
+
+    mkdir -p "${SPLICE_DROPIN_DIR}"
+    cat > "${SPLICE_DROPIN}" <<EOF
+[Service]
+Environment="${SPLICE_ENV_NAME}=${SPLICE_ENV_VAL}"
+EOF
+    if [[ $? != 0 || ! -f "${SPLICE_DROPIN}" ]]; then
+        echo -e "${red}写入补丁文件失败，请检查 ${SPLICE_DROPIN_DIR} 权限${plain}"
+        return 1
+    fi
+    systemctl daemon-reload
+
+    if check_status; then
+        echo -e "${yellow}正在重启 XrayR 使补丁生效...${plain}"
+        systemctl restart XrayR
+        sleep 3
+        if ! check_status || ! splice_runtime_active; then
+            echo -e "${red}补丁启用后校验失败，正在自动回滚...${plain}"
+            if [[ -n "${backup}" && -f "${backup}/splice.conf" ]]; then
+                mv -f "${backup}/splice.conf" "${SPLICE_DROPIN}"
+            else
+                rm -f "${SPLICE_DROPIN}"
+                rmdir "${SPLICE_DROPIN_DIR}" 2>/dev/null || true
+            fi
+            systemctl daemon-reload
+            systemctl restart XrayR
+            sleep 2
+            if check_status; then
+                echo -e "${yellow}已回滚，XrayR 已恢复正常运行${plain}"
+            else
+                echo -e "${red}回滚后 XrayR 仍未正常运行，请执行 XrayR log 查看日志${plain}"
+            fi
+            return 1
+        fi
+        echo -e "${green}限速补丁已启用并生效${plain}"
+        echo -e "${yellow}提示: Speedtest 下载应被限制在 SpeedLimit 附近；短测略高属令牌桶首秒突发，正常${plain}"
+    else
+        echo -e "${green}限速补丁已写入${plain}"
+        echo -e "${yellow}XrayR 当前未运行，补丁将在下次启动时生效${plain}"
+    fi
+    return 0
+}
+
+disable_splice_patch() {
+    check_install 0 || return 1
+
+    if [[ ! -f "${SPLICE_DROPIN}" ]] && ! splice_runtime_active; then
+        echo -e "${yellow}限速补丁未启用，无需卸载${plain}"
+        return 0
+    fi
+
+    confirm "确定要卸载限速补丁吗?（会删除 drop-in 并重启 XrayR）" "n"
+    if [[ $? != 0 ]]; then
+        echo -e "${yellow}已取消${plain}"
+        return 0
+    fi
+
+    rm -f "${SPLICE_DROPIN}"
+    rmdir "${SPLICE_DROPIN_DIR}" 2>/dev/null || true
+    systemctl daemon-reload
+
+    if check_status; then
+        echo -e "${yellow}正在重启 XrayR 使卸载生效...${plain}"
+        systemctl restart XrayR
+        sleep 3
+        if ! check_status; then
+            echo -e "${red}XrayR 重启失败，请执行 XrayR log 查看日志${plain}"
+            return 1
+        fi
+        if splice_runtime_active; then
+            echo -e "${yellow}补丁文件已删除，但进程环境变量仍存在（可能被其他 drop-in 设置），请检查 ${SPLICE_DROPIN_DIR}${plain}"
+            return 1
+        fi
+        echo -e "${green}限速补丁已卸载并生效，XrayR 已重启${plain}"
+    else
+        echo -e "${green}限速补丁已删除，XrayR 当前未运行，下次启动即恢复原状${plain}"
+    fi
+    return 0
+}
+
+speedlimit_menu() {
+    while true; do
+        echo ""
+        show_splice_intro
+        echo ""
+        show_splice_status
+        echo ""
+        echo -e "  ${green}1.${plain} 开启限速补丁"
+        echo -e "  ${green}2.${plain} 卸载限速补丁"
+        echo -e "  ${green}0.${plain} 返回主菜单"
+        echo
+        read -p "请输入选择 [0-2]: " sub
+        case "${sub}" in
+            1) enable_splice_patch ;;
+            2) disable_splice_patch ;;
+            0) show_menu; return ;;
+            *) echo -e "${red}请输入正确的数字 [0-2]${plain}" ;;
+        esac
+        echo && echo -n -e "${yellow}按回车继续: ${plain}" && read temp
+    done
+}
+
 show_usage() {
     echo "XrayR 管理脚本使用方法: "
     echo "------------------------------------------"
@@ -381,6 +594,10 @@ show_usage() {
     echo "XrayR install      - 安装 XrayR"
     echo "XrayR uninstall    - 卸载 XrayR"
     echo "XrayR version      - 查看 XrayR 版本"
+    echo "XrayR speedlimit   - 限速补丁菜单（开启/卸载 Vision 限速修复）"
+    echo "XrayR speedlimit-on     - 开启限速补丁"
+    echo "XrayR speedlimit-off    - 卸载限速补丁"
+    echo "XrayR speedlimit-status - 查看限速补丁状态"
     echo "------------------------------------------"
 }
 
@@ -406,10 +623,11 @@ show_menu() {
  ${green}11.${plain} 一键安装 bbr (最新内核)
  ${green}12.${plain} 查看 XrayR 版本 
  ${green}13.${plain} 升级维护脚本
+ ${green}14.${plain} 限速补丁（修复 Vision/REALITY 限速失效）
  "
  #后续更新可加入上方字符串中
     show_status
-    echo && read -p "请输入选择 [0-13]: " num
+    echo && read -p "请输入选择 [0-14]: " num
 
     case "${num}" in
         0) config
@@ -440,7 +658,9 @@ show_menu() {
         ;;
         13) update_shell
         ;;
-        *) echo -e "${red}请输入正确的数字 [0-12]${plain}"
+        14) check_install && speedlimit_menu
+        ;;
+        *) echo -e "${red}请输入正确的数字 [0-14]${plain}"
         ;;
     esac
 }
@@ -473,6 +693,14 @@ if [[ $# > 0 ]]; then
         "version") check_install 0 && show_XrayR_version 0
         ;;
         "update_shell") update_shell
+        ;;
+        "speedlimit") check_install 0 && speedlimit_menu
+        ;;
+        "speedlimit-on") check_install 0 && enable_splice_patch
+        ;;
+        "speedlimit-off") check_install 0 && disable_splice_patch
+        ;;
+        "speedlimit-status") check_install 0 && show_splice_status
         ;;
         *) show_usage
     esac
