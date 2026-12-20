@@ -5,7 +5,7 @@ green='\033[0;32m'
 yellow='\033[0;33m'
 plain='\033[0m'
 
-version="v1.1.4"
+version="v1.1.5"
 
 # 维护脚本自更新来源（本仓库，避免被上游脚本覆盖）
 SHELL_URL="https://raw.githubusercontent.com/hankepeng/xrayr-automated-install-script/master/xrayr-manager.sh"
@@ -648,6 +648,289 @@ speedlimit_menu() {
     done
 }
 
+# ===== 嗅探开关（DisableSniffing） =====
+SNIFF_CFG="/etc/XrayR/config.yml"
+
+sniff_binary_supported() {
+    [[ -f /usr/local/XrayR/XrayR ]] && grep -a -q -m1 'mapstructure:"DisableSniffing"' /usr/local/XrayR/XrayR
+}
+
+# 统计节点数量与 DisableSniffing 状态，输出: "<节点数> <true数> <false数>"
+sniff_config_stats() {
+    awk '
+    function indent_of(s) { match(s, /^[ ]*/); return RLENGTH }
+    BEGIN { nodes=0; t=0; f=0; incc=0; ccind=-1 }
+    {
+        line=$0
+        if (line ~ /^[ ]*#/) next
+        ind=indent_of(line)
+        if (incc && line !~ /^[ ]*$/ && ind <= ccind) incc=0
+        if (line ~ /^[ ]*ControllerConfig:[ ]*(#.*)?$/) { nodes++; incc=1; ccind=ind; next }
+        if (incc && line ~ /^[ ]*DisableSniffing:[ ]*/) {
+            v=line
+            sub(/^[ ]*DisableSniffing:[ ]*/, "", v)
+            sub(/[ ]*#.*$/, "", v)
+            gsub(/["\047]/, "", v)
+            v=tolower(v)
+            if (v=="true") t++; else f++
+        }
+    }
+    END { printf "%d %d %d\n", nodes, t, f }
+    ' "$SNIFF_CFG" 2>/dev/null
+}
+
+# 设置所有节点 ControllerConfig 下的 DisableSniffing 值（true/false）
+sniff_set_value() {
+    local val="$1"
+    local tmp="/tmp/xrayr-sniff-config.$$"
+    awk -v val="$val" '
+    function indent_of(s) { match(s, /^[ ]*/); return RLENGTH }
+    { lines[NR]=$0 }
+    END {
+        nb=0
+        for (i=1;i<=NR;i++) {
+            if (lines[i] ~ /^[ ]*ControllerConfig:[ ]*(#.*)?$/) {
+                ci=indent_of(lines[i])
+                j=i+1; has=0; endl=i
+                while (j<=NR) {
+                    l=lines[j]
+                    if (l !~ /^[ ]*$/ && l !~ /^[ ]*#/ && indent_of(l) <= ci) break
+                    if (l ~ /^[ ]*DisableSniffing:[ ]*/) has=1
+                    endl=j
+                    j++
+                }
+                nb++; bstart[nb]=i; bend[nb]=endl; bhas[nb]=has; bci[nb]=ci
+            }
+        }
+        for (b=1;b<=nb;b++) {
+            if (bhas[b]) {
+                for (j=bstart[b]+1;j<=bend[b];j++) {
+                    if (lines[j] ~ /^[ ]*DisableSniffing:[ ]*/) {
+                        match(lines[j], /^[ ]*/)
+                        rep[j]=substr(lines[j], 1, RLENGTH) "DisableSniffing: " val
+                    }
+                }
+            } else {
+                ins[bstart[b]]=substr(lines[bstart[b]], 1, bci[b]) "  DisableSniffing: " val
+            }
+        }
+        for (i=1;i<=NR;i++) {
+            print (i in rep ? rep[i] : lines[i])
+            if (i in ins) print ins[i]
+        }
+    }
+    ' "$SNIFF_CFG" > "${tmp}" 2>/dev/null || { rm -f "${tmp}"; return 1; }
+    if [[ ! -s "${tmp}" ]]; then
+        rm -f "${tmp}"
+        return 1
+    fi
+    cat "${tmp}" > "${SNIFF_CFG}"
+    rm -f "${tmp}"
+    return 0
+}
+
+show_sniff_intro() {
+    echo -e "${green}================ 嗅探开关说明 ================${plain}"
+    echo -e "${yellow}【这是什么】${plain}"
+    echo "  XrayR 默认会对每个新连接做「流量嗅探」：读取连接开头一小段数据，"
+    echo "  解析出协议与域名（SNI/Host），用于日志显示域名和基于域名的路由。"
+    echo ""
+    echo -e "${yellow}【为什么要关】${plain}"
+    echo "  XrayR 0.9.4 内置的 xray-core 1.8.20 在解析 QUIC（HTTP/3，UDP 443）时存在边界 bug："
+    echo "  SniffQUIC 会触发 panic: slice bounds out of range ... with capacity 2048，"
+    echo "  导致整个 XrayR 进程崩溃退出，systemd 约 10 秒后才拉起，期间节点所有用户断线。"
+    echo "  VLESS + REALITY 隧道内仍有大量 UDP/QUIC（YouTube、Google、Apple、DNS 等），"
+    echo "  晚高峰新连接多时尤其容易触发。"
+    echo ""
+    echo -e "${yellow}【开关作用】${plain}"
+    echo "  在各节点 ControllerConfig 下设置 DisableSniffing: true（关闭嗅探）："
+    echo "  - 不再调用 SniffQUIC，panic 根源消失，节点不再莫名断线"
+    echo "  - UDP/QUIC 仍正常转发（不是关闭 UDP，只是不解析其域名）"
+    echo "  - 限速（SpeedLimit）与流量统计不受影响，REALITY/Vision 伪装不受影响"
+    echo "  - 日志中目标会显示为 IP 而不是域名；VLESS 客户端请求自带域名，域名路由大多仍可匹配"
+    echo ""
+    echo -e "${yellow}【注意】${plain}"
+    echo "  - 开启/关闭需要重启 XrayR，在线用户断线 1~2 秒"
+    echo "  - 关闭（DisableSniffing: false）会恢复嗅探，panic 风险随之回来"
+    echo -e "${green}===============================================${plain}"
+}
+
+show_sniff_status() {
+    local stats nodes t f missing pc
+    stats=$(sniff_config_stats)
+    nodes=$(echo "${stats}" | awk '{print $1}')
+    t=$(echo "${stats}" | awk '{print $2}')
+    f=$(echo "${stats}" | awk '{print $3}')
+    missing=$((nodes - t - f))
+    echo -e "${green}【当前状态】${plain}"
+    if [[ ${nodes} -eq 0 ]]; then
+        echo -e "  嗅探开关: ${yellow}未找到节点配置${plain} (${SNIFF_CFG})"
+    elif [[ ${t} -eq ${nodes} && ${f} -eq 0 ]]; then
+        echo -e "  嗅探开关: ${green}已开启（所有节点 DisableSniffing: true，嗅探已关闭）${plain}"
+    elif [[ ${t} -eq 0 ]]; then
+        echo -e "  嗅探开关: ${yellow}未开启（嗅探开启，DisableSniffing=false/未配置）${plain}"
+    else
+        echo -e "  嗅探开关: ${yellow}部分开启${plain}（true=${t} / false=${f} / 未配置=${missing} / 节点=${nodes}）"
+    fi
+    check_status
+    case $? in
+        0)
+            echo -e "  XrayR 服务: ${green}运行中${plain}"
+            ;;
+        1)
+            echo -e "  XrayR 服务: ${yellow}未运行${plain}"
+            ;;
+        2)
+            echo -e "  XrayR 服务: ${red}未安装${plain}"
+            ;;
+    esac
+    if sniff_binary_supported; then
+        echo -e "  二进制支持: ${green}支持 DisableSniffing${plain}"
+    else
+        echo -e "  二进制支持: ${red}未检测到 DisableSniffing（开关可能不生效）${plain}"
+    fi
+    pc=$(journalctl -u XrayR --since '-24 hour' --no-pager 2>/dev/null | grep -ciE 'panic:' || true)
+    echo -e "  近 24 小时 panic: ${pc:-0} 次"
+}
+
+enable_sniff_off() {
+    check_install 0 || return 1
+
+    if ! sniff_binary_supported; then
+        echo -e "${red}当前 /usr/local/XrayR/XrayR 不支持 DisableSniffing 配置，无法使用此开关${plain}"
+        return 1
+    fi
+
+    local stats nodes t f
+    stats=$(sniff_config_stats)
+    nodes=$(echo "${stats}" | awk '{print $1}')
+    t=$(echo "${stats}" | awk '{print $2}')
+    f=$(echo "${stats}" | awk '{print $3}')
+    if [[ ${nodes} -eq 0 ]]; then
+        echo -e "${red}未在 ${SNIFF_CFG} 找到 ControllerConfig 配置${plain}"
+        return 1
+    fi
+    if [[ ${t} -eq ${nodes} && ${f} -eq 0 ]]; then
+        echo -e "${green}嗅探开关已处于开启状态（所有节点 DisableSniffing: true），无需重复操作${plain}"
+        return 0
+    fi
+
+    local backup="/root/xrayr-sniff-backup-$(date +%Y%m%d%H%M%S)"
+    mkdir -p "${backup}" && cp -a "${SNIFF_CFG}" "${backup}/config.yml"
+    echo -e "${yellow}已备份配置到 ${backup}/config.yml${plain}"
+
+    if ! sniff_set_value true; then
+        echo -e "${red}写入配置失败，请检查 ${SNIFF_CFG} 权限${plain}"
+        return 1
+    fi
+    stats=$(sniff_config_stats)
+    nodes=$(echo "${stats}" | awk '{print $1}')
+    t=$(echo "${stats}" | awk '{print $2}')
+    if [[ ${t} -ne ${nodes} ]]; then
+        echo -e "${red}配置校验失败（DisableSniffing: true 数量 ${t}/${nodes}），正在恢复备份...${plain}"
+        cp -a "${backup}/config.yml" "${SNIFF_CFG}"
+        return 1
+    fi
+
+    if check_status; then
+        echo -e "${yellow}正在重启 XrayR 使开关生效...${plain}"
+        systemctl restart XrayR
+        sleep 3
+        if ! check_status; then
+            echo -e "${red}重启后校验失败，正在自动回滚...${plain}"
+            cp -a "${backup}/config.yml" "${SNIFF_CFG}"
+            systemctl restart XrayR
+            sleep 2
+            if check_status; then
+                echo -e "${yellow}已回滚，XrayR 已恢复正常运行${plain}"
+            else
+                echo -e "${red}回滚后 XrayR 仍未正常运行，请执行 XrayR log 查看日志${plain}"
+            fi
+            return 1
+        fi
+        echo -e "${green}嗅探开关已开启（已关闭流量嗅探），XrayR 已重启${plain}"
+        echo -e "${yellow}提示: 日志目标将显示为 IP；SniffQUIC panic 应不再出现${plain}"
+    else
+        echo -e "${green}嗅探开关已写入配置（DisableSniffing: true）${plain}"
+        echo -e "${yellow}XrayR 当前未运行，开关将在下次启动时生效${plain}"
+    fi
+    return 0
+}
+
+disable_sniff_off() {
+    check_install 0 || return 1
+
+    local stats nodes t f
+    stats=$(sniff_config_stats)
+    nodes=$(echo "${stats}" | awk '{print $1}')
+    t=$(echo "${stats}" | awk '{print $2}')
+    f=$(echo "${stats}" | awk '{print $3}')
+    if [[ ${t} -eq 0 ]]; then
+        echo -e "${yellow}嗅探开关未开启（配置中没有 DisableSniffing: true），无需关闭${plain}"
+        return 0
+    fi
+
+    confirm "确定要关闭嗅探开关（恢复嗅探，panic 风险会回来）吗?" "n"
+    if [[ $? != 0 ]]; then
+        echo -e "${yellow}已取消${plain}"
+        return 0
+    fi
+
+    local backup="/root/xrayr-sniff-backup-$(date +%Y%m%d%H%M%S)"
+    mkdir -p "${backup}" && cp -a "${SNIFF_CFG}" "${backup}/config.yml"
+    echo -e "${yellow}已备份配置到 ${backup}/config.yml${plain}"
+
+    if ! sniff_set_value false; then
+        echo -e "${red}写入配置失败，请检查 ${SNIFF_CFG} 权限${plain}"
+        return 1
+    fi
+
+    if check_status; then
+        echo -e "${yellow}正在重启 XrayR 使开关生效...${plain}"
+        systemctl restart XrayR
+        sleep 3
+        if ! check_status; then
+            echo -e "${red}重启后校验失败，正在自动回滚...${plain}"
+            cp -a "${backup}/config.yml" "${SNIFF_CFG}"
+            systemctl restart XrayR
+            sleep 2
+            if check_status; then
+                echo -e "${yellow}已回滚，XrayR 已恢复正常运行${plain}"
+            else
+                echo -e "${red}回滚后 XrayR 仍未正常运行，请执行 XrayR log 查看日志${plain}"
+            fi
+            return 1
+        fi
+        echo -e "${green}嗅探开关已关闭（已恢复流量嗅探），XrayR 已重启${plain}"
+    else
+        echo -e "${green}嗅探开关已关闭（DisableSniffing: false）${plain}"
+        echo -e "${yellow}XrayR 当前未运行，下次启动生效${plain}"
+    fi
+    return 0
+}
+
+sniff_menu() {
+    while true; do
+        echo ""
+        show_sniff_intro
+        echo ""
+        show_sniff_status
+        echo ""
+        echo -e "  ${green}1.${plain} 开启嗅探开关（关闭嗅探，防 panic）"
+        echo -e "  ${green}2.${plain} 关闭嗅探开关（恢复嗅探）"
+        echo -e "  ${green}0.${plain} 返回主菜单"
+        echo
+        read -p "请输入选择 [0-2]: " sub
+        case "${sub}" in
+            1) enable_sniff_off ;;
+            2) disable_sniff_off ;;
+            0) show_menu; return ;;
+            *) echo -e "${red}请输入正确的数字 [0-2]${plain}" ;;
+        esac
+        echo && echo -n -e "${yellow}按回车继续: ${plain}" && read temp
+    done
+}
+
 show_usage() {
     echo "XrayR 管理脚本使用方法: "
     echo "------------------------------------------"
@@ -668,6 +951,10 @@ show_usage() {
     echo "XrayR speedlimit-on     - 开启限速补丁"
     echo "XrayR speedlimit-off    - 卸载限速补丁"
     echo "XrayR speedlimit-status - 查看限速补丁状态"
+    echo "XrayR sniff        - 嗅探开关菜单（关闭嗅探，防 SniffQUIC panic）"
+    echo "XrayR sniff-on     - 开启嗅探开关（DisableSniffing: true）"
+    echo "XrayR sniff-off    - 关闭嗅探开关（DisableSniffing: false）"
+    echo "XrayR sniff-status - 查看嗅探开关状态"
     echo "------------------------------------------"
 }
 
@@ -702,10 +989,11 @@ show_menu() {
  ${green}11.${plain} 一键安装 bbr (最新内核)
  ${green}12.${plain} 升级维护脚本
  ${green}13.${plain} 限速补丁
+ ${green}14.${plain} 嗅探开关
  "
  #后续更新可加入上方字符串中
     show_status
-    echo && read -p "请输入选择 [0-13]: " num
+    echo && read -p "请输入选择 [0-14]: " num
 
     case "${num}" in
         0) config
@@ -736,7 +1024,9 @@ show_menu() {
         ;;
         13) check_install && speedlimit_menu
         ;;
-        *) echo -e "${red}请输入正确的数字 [0-13]${plain}"
+        14) check_install && sniff_menu
+        ;;
+        *) echo -e "${red}请输入正确的数字 [0-14]${plain}"
         ;;
     esac
 }
@@ -777,6 +1067,14 @@ if [[ $# > 0 ]]; then
         "speedlimit-off") check_install 0 && disable_splice_patch
         ;;
         "speedlimit-status") check_install 0 && show_splice_status
+        ;;
+        "sniff") check_install 0 && sniff_menu
+        ;;
+        "sniff-on") check_install 0 && enable_sniff_off
+        ;;
+        "sniff-off") check_install 0 && disable_sniff_off
+        ;;
+        "sniff-status") check_install 0 && show_sniff_status
         ;;
         *) show_usage
     esac
