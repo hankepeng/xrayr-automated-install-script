@@ -103,6 +103,40 @@ Environment="XRAY_BUF_SPLICE=disable"
 卸载补丁会删除该 drop-in 并重启 XrayR；若以后升级到已修复 splice 问题的内核版本（带
 `CanSpliceCopy = 3`），可卸载本补丁。
 
+## 嗅探开关（菜单 14）
+
+XrayR 0.9.4 内置的 xray-core 1.8.20 在解析 QUIC（HTTP/3，UDP 443）时存在边界 bug：
+`SniffQUIC` 会触发 `panic: slice bounds out of range ... with capacity 2048`，导致整个 XrayR
+进程崩溃退出，systemd 约 10 秒后才拉起，期间节点所有用户断线。VLESS + REALITY 隧道内仍有
+大量 UDP/QUIC（YouTube、Google、Apple、DNS 等），晚高峰新连接多时尤其容易触发。
+
+管理菜单新增 **`14. 嗅探开关`**，在每个节点的 `ControllerConfig` 下设置
+`DisableSniffing: true`（关闭流量嗅探）：
+
+- 不再调用 `SniffQUIC`，panic 根源消失，节点不再莫名断线
+- UDP/QUIC 仍正常转发（不是关闭 UDP，只是不解析其域名）
+- 限速（`SpeedLimit`）与流量统计不受影响，REALITY / Vision 伪装不受影响
+- 日志中目标会显示为 IP 而不是域名；VLESS 客户端请求自带域名，域名路由大多仍可匹配
+- 开启 / 关闭需要重启 XrayR，在线用户断线 1~2 秒；关闭（`false`）会恢复嗅探，panic 风险回来
+
+使用方式（进入菜单 `xrayr` 后选 `14`，或直接命令行）：
+
+```bash
+xrayr sniff          # 嗅探开关菜单（说明 + 状态 + 开启/关闭）
+xrayr sniff-status   # 查看开关与运行状态、近 24 小时 panic 次数
+xrayr sniff-on       # 开启开关（DisableSniffing: true，自动校验，失败自动回滚）
+xrayr sniff-off      # 关闭开关（DisableSniffing: false）
+```
+
+配置示例（每个节点）：
+
+```yaml
+      ControllerConfig:
+        DisableSniffing: true   # 关闭流量嗅探，规避 SniffQUIC panic
+        ListenIP: 0.0.0.0
+        ...
+```
+
 ## 本项目做过的修改
 
 - 从原来的单 amd64 安装包扩展为 amd64 + arm64 双架构安装包
@@ -112,6 +146,7 @@ Environment="XRAY_BUF_SPLICE=disable"
 - 保留原来的 XrayR 管理脚本行为，让 `xrayr` 命令进入管理菜单
 - 保留 systemd 服务方式，服务入口为 `/usr/local/XrayR/XrayR --config /etc/XrayR/config.yml`
 - 管理菜单新增 `13. 限速补丁`：修复 Vision/REALITY 下 SpeedLimit 失效与流量漏计，可一键开启/卸载
+- 管理菜单新增 `14. 嗅探开关`：一键设置所有节点的 `DisableSniffing`，规避 xray-core 1.8.20 的 `SniffQUIC` panic 崩溃
 - 修复菜单 `12. 升级维护脚本`：改为从本仓库拉取 `xrayr-manager.sh`（带内容校验、旧脚本备份与失败恢复），避免被上游脚本覆盖
 - 菜单精简：标题栏显示当前 XrayR 版本与项目地址，移除单独的「查看 XrayR 版本」菜单项（命令行 `xrayr version` 仍保留）
 
